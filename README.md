@@ -5,6 +5,13 @@ A personal classic-telly app. It has two sources:
 - **Channel 4 programmes** (Peep Show, Father Ted, The IT Crowd, Spaced, Taskmaster, Queer as Folk, Grand Designs, Time Team and more). These play from their official YouTube channels.
 - **Public-domain films and old TV** from the Internet Archive: classic TV, feature films, silent cinema, sci-fi and horror, cartoons and public information films.
 
+It also has:
+
+- **Browse**, with filters for genre, type, decade, length, rating and source, and several ways to sort.
+- **Creative Commons films** from the Internet Archive, whose makers let anyone share them.
+- **Watch free elsewhere**, with links to the free film sections of BBC iPlayer, Channel 4, ITVX and Tubi, plus British Pathé's newsreels.
+- **Add from YouTube**: paste a link on the My list page to save any YouTube video that allows embedding.
+
 It remembers where you got to in each episode and keeps a "My list". Both are saved in the browser you're using, so your laptop and phone each keep their own.
 
 ## Files
@@ -37,5 +44,6 @@ The YouTube player needs a real web address, so the app won't play videos if you
 
 - The Channel 4 episode list is a snapshot taken in December 2026. If a channel removes a video, Rerun shows a "Watch on YouTube" button instead of the player. Ask Claude to refresh `shows.js` whenever you want new series added.
 - Some Channel 4 uploads on YouTube are only available in the UK and Ireland.
-- The Internet Archive marks these films and programmes as public domain under US copyright law. A few may still be in copyright in the UK.
+- Public-domain and Creative Commons marks on the Internet Archive are set by the people who upload each item. Rerun only shows public-domain items made before 1978 to weed out mislabelled modern films, but a few may still be wrong, and US public domain isn't always UK public domain.
+- Ratings are the Internet Archive's own viewer reviews, so Channel 4 shows don't have them. Running times come from each item's listing, and some items have none.
 - Archive rows and search results load live, so they're always up to date.

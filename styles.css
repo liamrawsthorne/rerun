@@ -142,3 +142,30 @@ main{min-height:70vh}
   .hero .screen{animation:warm .9s ease-out both}
   @keyframes warm{0%{filter:brightness(0) saturate(0);transform:scaleY(.02)}35%{filter:brightness(2.2) saturate(0);transform:scaleY(.04)}70%{transform:scaleY(1);filter:brightness(1.3) saturate(.6)}100%{filter:none;transform:none}}
 }
+
+/* rows: see all, genre chips, link-out cards */
+.rowtools{display:flex;align-items:center;gap:14px}
+.seeall{font-weight:600;color:var(--tube);text-decoration:none;min-height:44px;display:inline-flex;align-items:center}
+.seeall:hover{text-decoration:underline}
+.chips{display:flex;flex-wrap:wrap;gap:10px}
+.chips a{min-height:44px;padding:0 18px;border-radius:999px;background:var(--veneer);box-shadow:inset 0 0 0 1px var(--grain);display:inline-flex;align-items:center;text-decoration:none;font-weight:600}
+.chips a:hover{box-shadow:inset 0 0 0 1px var(--tube)}
+.tag{display:inline-block;font-size:12px;font-weight:700;padding:1px 6px;border-radius:5px;background:var(--grain);color:var(--glow);vertical-align:1px}
+.blank.brand{font:clamp(22px,2.4vw,30px)/1.05 var(--display);color:var(--glow);background:radial-gradient(120% 120% at 30% 20%,#4f3829,#1a110b)}
+.card.out h3 svg{width:15px;height:15px;vertical-align:-2px;color:var(--dim)}
+
+/* browse filters */
+.filters{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px 14px;align-items:end;padding:18px;border-radius:18px;background:var(--veneer);box-shadow:inset 0 0 0 1px var(--grain);margin:10px 0 18px}
+.field{display:grid;gap:6px;font-size:13px;font-weight:600;color:var(--dim)}
+.field select{height:44px;border-radius:10px;border:1px solid var(--grain);background:var(--cabinet);color:var(--glow);padding:0 12px;font:500 16px var(--text);width:100%}
+.count{color:var(--dim);margin:0 0 18px}
+.morewrap{text-align:center;margin:28px 0}
+
+/* add from YouTube */
+.addyt{margin:8px 0 28px;padding:18px;border-radius:18px;background:var(--veneer);box-shadow:inset 0 0 0 1px var(--grain);max-width:720px}
+.addyt label{display:block;font-weight:700;margin-bottom:10px}
+.addyt div{display:flex;gap:10px;flex-wrap:wrap}
+.addyt input{flex:1 1 240px;height:48px;border-radius:999px;border:1px solid var(--grain);background:var(--cabinet);padding:0 18px;font-size:16px}
+.addyt p{margin:10px 0 0;font-size:14px}
+@media(max-width:640px){.filters{grid-template-columns:1fr 1fr;padding:14px}.rowtools .arrows{display:none}}
+@media(max-width:640px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 12px}.grid .card{padding:2px}.grid .card h3{font-size:15px}}

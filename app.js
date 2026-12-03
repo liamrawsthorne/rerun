@@ -6,28 +6,81 @@ const SHOWS = Array.isArray(window.RERUN_SHOWS) ? window.RERUN_SHOWS : [];
 const $ = (s, r = document) => r.querySelector(s);
 const main = $('#main');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+/* ---------- catalogue rules ---------- */
 const C4_ROWS = [
   { row: 'comedy', title: 'Channel 4 comedy' },
   { row: 'drama', title: 'Channel 4 drama' },
   { row: 'factual', title: 'Channel 4 factual and lifestyle' },
 ];
 const C4_NOTE = 'Full episodes from official YouTube channels';
-const IA_COLLECTIONS = 'classic_tv OR feature_films OR silent_films OR SciFi_Horror OR classic_cartoons OR prelinger';
-const IA_FILTER = ' AND mediatype:movies AND licenseurl:*publicdomain* -title:(sex OR nude OR nudist OR erotic OR naked)';
-const IA_ROWS = [
-  { key: 'tv', title: 'Classic TV', note: 'Mostly American television from the 1940s to the 60s', q: 'collection:classic_tv' },
-  { key: 'films', title: 'Feature films', note: 'Public-domain films from the Internet Archive', q: 'collection:feature_films' },
-  { key: 'silent', title: 'Silent cinema', note: 'From the Internet Archive', q: 'collection:silent_films' },
-  { key: 'scifi', title: 'Sci-fi and horror', note: 'From the Internet Archive', q: 'collection:SciFi_Horror' },
-  { key: 'cartoons', title: 'Cartoons', note: 'From the Internet Archive', q: 'collection:classic_cartoons' },
-  { key: 'pif', title: 'Public information films', note: 'Educational and industrial films from the Prelinger Archives', q: 'collection:prelinger' },
+
+// Internet Archive: only items marked public domain (made before 1978, to weed out mislabelled modern films)
+// or Creative Commons with a track record of downloads. Adult material is filtered out.
+const IA_PD = '(licenseurl:*publicdomain* AND (year:[1880 TO 1977] OR (collection:prelinger -year:[0 TO 3000])))';
+const IA_CC = '(licenseurl:*creativecommons* -licenseurl:*publicdomain* AND downloads:[1500 TO 1000000000])';
+const IA_SAFE = ' -subject:(stag OR fetish OR erotic OR erotica OR nude OR nudity OR naked OR sex OR porn OR adult OR nudist OR burlesque OR xxx)' +
+  ' -title:(stag OR fetish OR erotic OR nude OR nudity OR naked OR sex OR porn OR nudist OR burlesque OR xxx)';
+const LICENCE = { all: `(${IA_PD} OR ${IA_CC})`, pd: IA_PD, cc: IA_CC };
+
+const SOURCES = { all: 'All sources', ch4: 'Channel 4 shows', pd: 'Public domain (Internet Archive)', cc: 'Creative Commons (Internet Archive)' };
+const TYPES = {
+  all: ['Everything', 'feature_films OR silent_films OR SciFi_Horror OR classic_tv OR classic_cartoons OR short_films OR animationandcartoons OR prelinger'],
+  films: ['Films', 'feature_films OR silent_films OR SciFi_Horror'],
+  tv: ['TV', 'classic_tv'],
+  shorts: ['Shorts and cartoons', 'classic_cartoons OR short_films OR animationandcartoons'],
+  info: ['Public information films', 'prelinger'],
+};
+const GENRES = {
+  comedy: ['Comedy', 'subject:(comedy OR comedies OR slapstick OR sitcom)', 'comedy'],
+  drama: ['Drama', 'subject:(drama OR melodrama)', 'drama'],
+  crime: ['Crime and noir', 'subject:(crime OR noir OR "film noir" OR "film-noir" OR mystery OR thriller OR detective OR suspense)'],
+  horror: ['Horror', 'subject:(horror OR monster OR vampire OR zombie OR ghost)'],
+  scifi: ['Sci-fi', 'subject:("science fiction" OR scifi OR "sci-fi" OR "sci fi")'],
+  western: ['Westerns', 'subject:(western OR westerns OR cowboy)'],
+  war: ['War', 'subject:(war OR "world war" OR wwii OR military)'],
+  adventure: ['Action and adventure', 'subject:(adventure OR action OR swashbuckler)'],
+  romance: ['Romance', 'subject:(romance OR romantic)'],
+  musical: ['Musicals and music', 'subject:(musical OR musicals OR music)'],
+  documentary: ['Documentary and factual', 'subject:(documentary OR documentaries OR educational)', 'factual'],
+  animation: ['Animation', '(subject:(animation OR animated OR cartoon OR cartoons) OR collection:(classic_cartoons OR animationandcartoons))'],
+  family: ['Family', 'subject:(family OR children OR kids)'],
+};
+GENRES.scifi_horror = ['Sci-fi and horror', `(${GENRES.scifi[1]} OR ${GENRES.horror[1]} OR collection:SciFi_Horror)`];
+const DECADES = [['pre1920', 'Before 1920', 1880, 1919], ['1920', '1920s', 1920, 1929], ['1930', '1930s', 1930, 1939], ['1940', '1940s', 1940, 1949],
+  ['1950', '1950s', 1950, 1959], ['1960', '1960s', 1960, 1969], ['1970', '1970s', 1970, 1979], ['1980', '1980s', 1980, 1989],
+  ['1990', '1990s', 1990, 1999], ['2000', '2000s', 2000, 2009], ['2010', '2010s', 2010, 2019], ['2020', '2020s', 2020, 2029]];
+const LENGTHS = { short: ['Under 30 minutes', 0, 30], mid: ['30 to 60 minutes', 30, 60], feature: ['1 hour to 1 hr 40', 60, 100], long: ['Over 1 hr 40', 100, 1e6] };
+const RATINGS = { 0: 'Any rating', 3: '3 stars and up', 4: '4 stars and up' };
+const SORTS = { popular: ['Most watched', 'downloads desc'], rated: ['Highest rated', 'avg_rating desc'], oldest: ['Oldest first', 'year asc'], newest: ['Newest first', 'year desc'], added: ['Recently added', 'publicdate desc'] };
+const DEFAULTS = { src: 'all', type: 'all', genre: 'all', decade: 'all', len: 'all', rating: 0, sort: 'popular' };
+
+const HOME_IA_ROWS = [
+  { key: 'toprated', title: 'Highest rated', note: 'Rated four stars or more by Internet Archive viewers', f: { rating: 4, sort: 'rated' } },
+  { key: 'tv', title: 'Classic TV', note: 'Mostly American television from the 1940s to the 60s', f: { type: 'tv' } },
+  { key: 'films', title: 'Classic films', note: 'Public-domain films from the Internet Archive', f: { type: 'films', src: 'pd' } },
+  { key: 'crime', title: 'Crime and noir', note: 'From the Internet Archive', f: { type: 'films', genre: 'crime' } },
+  { key: 'westerns', title: 'Westerns', note: 'From the Internet Archive', f: { type: 'films', genre: 'western' } },
+  { key: 'scifi', title: 'Sci-fi and horror', note: 'From the Internet Archive', f: { type: 'films', genre: 'scifi_horror' } },
+  { key: 'cc', title: 'Free to share', note: 'Creative Commons films whose makers let anyone show them', f: { src: 'cc' } },
+  { key: 'shorts', title: 'Cartoons and shorts', note: 'From the Internet Archive', f: { type: 'shorts' } },
+  { key: 'pif', title: 'Public information films', note: 'Educational and industrial films from the Prelinger Archives', f: { type: 'info' } },
+];
+
+const ELSEWHERE = [
+  { name: 'BBC iPlayer', what: 'Films, free with a TV licence', url: 'https://www.bbc.co.uk/iplayer/categories/films/featured' },
+  { name: 'Channel 4', what: 'Film4 films, free with ads', url: 'https://www.channel4.com/categories/film' },
+  { name: 'ITVX', what: 'Films, free with ads', url: 'https://www.itv.com/watch/categories/films/all' },
+  { name: 'Tubi', what: 'Films and TV, free with ads', url: 'https://tubitv.com/' },
+  { name: 'British Pathé', what: '85,000 newsreels on YouTube', url: 'https://www.youtube.com/user/britishpathe' },
 ];
 
 const ICON = {
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 4.5v15l13-7.5z"/></svg>',
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>',
   tick: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  out: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M14 5h5v5M19 5l-8 8M17 14v5H5V7h5"/></svg>',
 };
 
 /* ---------- saved state (this browser only) ---------- */
@@ -37,7 +90,7 @@ const store = {
 };
 let myList = store.get('list', {});
 let progress = store.get('progress', {});
-const metaFor = new Map(); // list key -> card details, filled as pages render
+const metaFor = new Map();
 
 function saveProgress(key, t, d, meta) {
   if (!isFinite(t) || t < 5) return;
@@ -53,17 +106,39 @@ const pct = p => (p && p.d ? Math.min(1, p.t / p.d) : 0);
 const ytImg = (v, q = 'hqdefault') => `https://i.ytimg.com/vi/${encodeURIComponent(v)}/${q}.jpg`;
 const iaImg = id => `https://archive.org/services/img/${encodeURIComponent(id)}`;
 const okId = id => /^[A-Za-z0-9._-]{1,120}$/.test(id || '');
+const okYT = id => /^[A-Za-z0-9_-]{11}$/.test(id || '');
+const first = v => (Array.isArray(v) ? v[0] : v) ?? '';
+const yearOf = d => String(d.year || first(d.date) || '').match(/\d{4}/)?.[0] || '';
+const epCount = sh => sh.seasons.reduce((n, s) => n + s.eps.length, 0);
+const showYear = sh => parseInt(sh.years, 10) || 0;
+const showMins = sh => { const all = sh.seasons.flatMap(s => s.eps); return all.length ? all.reduce((n, e) => n + e.d, 0) / all.length / 60 : 0; };
+const num = n => Number(n || 0).toLocaleString('en-GB');
 function fmtDur(s) {
   s = Math.round(s || 0); if (!s) return '';
   const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
   return h ? `${h} hr ${m} min` : `${Math.max(1, m)} min`;
 }
-const first = v => (Array.isArray(v) ? v[0] : v) ?? '';
-const yearOf = d => String(d.year || first(d.date) || '').match(/\d{4}/)?.[0] || '';
-const epCount = sh => sh.seasons.reduce((n, s) => n + s.eps.length, 0);
+// Archive running times come in many forms: "1:31:44", "92 min", "27 Min", "14:48", "1 hr 5 min".
+function runtimeMin(r) {
+  r = String(first(r) || '').toLowerCase(); if (!r) return null;
+  let m = r.match(/(\d{1,2}):(\d{2}):(\d{2})/); if (m) return +m[1] * 60 + +m[2] + (+m[3] >= 30 ? 1 : 0);
+  m = r.match(/(\d+)\s*h(?:ou)?r?s?\.?\s*(?:(\d+)\s*m)?/); if (m) return +m[1] * 60 + (+m[2] || 0);
+  m = r.match(/(\d{1,3}):(\d{2})/); if (m) return +m[1] + (+m[2] >= 30 ? 1 : 0);
+  m = r.match(/(\d{1,3})\s*(?:min|mins|minutes|m\b)/); if (m) return +m[1];
+  m = r.match(/^\s*(\d{1,3})\s*$/); if (m) return +m[1];
+  return null;
+}
+const minsText = m => (m ? (m >= 60 ? `${Math.floor(m / 60)} hr ${m % 60} min` : `${m} min`) : '');
+const stars = (r, n) => (r && n ? `★ ${(+r).toFixed(1)}` : '');
 function plain(html) {
   const doc = new DOMParser().parseFromString(String(html).replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n'), 'text/html');
   return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+}
+function licenceName(url) {
+  url = String(first(url) || '').toLowerCase();
+  if (url.includes('publicdomain')) return 'Public domain';
+  const m = url.match(/licenses\/([a-z-]+)\/([\d.]+)/);
+  return m ? `Creative Commons ${m[1].toUpperCase()} ${m[2]}` : (url.includes('creativecommons') ? 'Creative Commons' : '');
 }
 
 function screen(img, { four = false, p = 0, alt = '', fallback = '' } = {}) {
@@ -73,7 +148,6 @@ function screen(img, { four = false, p = 0, alt = '', fallback = '' } = {}) {
     : `<div class="blank">${esc(alt)}</div>`;
   return `<div class="screen${four ? ' four' : ''}">${pic}${bar}</div>`;
 }
-/* Broken or placeholder thumbnails: try the fallback, then show the title instead. */
 function imgTrouble(img) {
   if (img.dataset.fallback) { const f = img.dataset.fallback; delete img.dataset.fallback; img.src = f; return; }
   const b = document.createElement('div'); b.className = 'blank'; b.textContent = img.dataset.label || ''; img.replaceWith(b);
@@ -91,11 +165,29 @@ function getJSON(url) {
   cache.set(url, p); p.catch(() => cache.delete(url));
   return p;
 }
-async function iaSearch(q, rows = 24) {
-  const url = 'https://archive.org/advancedsearch.php?q=' + encodeURIComponent(q + IA_FILTER) +
-    '&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=year&fl%5B%5D=date&sort%5B%5D=downloads+desc&rows=' + rows + '&page=1&output=json';
+
+/* ---------- Internet Archive search ---------- */
+function iaQuery(f, words = []) {
+  f = { ...DEFAULTS, ...f };
+  const parts = ['mediatype:movies', LICENCE[f.src] || LICENCE.all, `collection:(${(TYPES[f.type] || TYPES.all)[1]})`];
+  if (GENRES[f.genre]) parts.push(`(${GENRES[f.genre][1]})`);
+  const d = DECADES.find(x => x[0] === f.decade); if (d) parts.push(`year:[${d[2]} TO ${d[3]}]`);
+  if (+f.rating) parts.push(`avg_rating:[${+f.rating} TO 5] AND num_reviews:[2 TO 100000000]`);
+  else if (f.sort === 'rated') parts.push('num_reviews:[3 TO 100000000]');
+  if (words.length) parts.push(words.map(w => `(title:(${w}) OR subject:(${w}) OR creator:(${w}))`).join(' AND '));
+  return parts.join(' AND ') + IA_SAFE;
+}
+async function iaSearch(f, { page = 1, rows = 24, words = [] } = {}) {
+  const sort = (SORTS[f.sort] || SORTS.popular)[1];
+  const url = 'https://archive.org/advancedsearch.php?q=' + encodeURIComponent(iaQuery(f, words)) +
+    ['identifier', 'title', 'year', 'date', 'avg_rating', 'num_reviews', 'runtime', 'licenseurl'].map(x => '&fl%5B%5D=' + x).join('') +
+    '&sort%5B%5D=' + encodeURIComponent(sort) + `&rows=${rows}&page=${page}&output=json`;
   const d = await getJSON(url);
-  return (d.response?.docs || []).filter(x => okId(x.identifier) && x.title);
+  return { total: d.response?.numFound || 0, docs: (d.response?.docs || []).filter(x => okId(x.identifier) && x.title) };
+}
+function lengthOk(mins, len) {
+  const L = LENGTHS[len]; if (!L) return true;
+  return mins != null && mins >= L[1] && mins < L[2];
 }
 
 /* ---------- cards and rows ---------- */
@@ -106,23 +198,30 @@ function showCard(sh, cls = 'card') {
 }
 function iaCard(d, cls = 'card small') {
   const title = String(first(d.title)), y = yearOf(d);
+  const meta = [y, minsText(runtimeMin(d.runtime)), stars(d.avg_rating, d.num_reviews)].filter(Boolean).join(', ');
+  const lic = String(first(d.licenseurl)).toLowerCase();
+  const cc = lic.includes('creativecommons') && !lic.includes('publicdomain') ? '<span class="tag">CC</span>' : '';
   return `<a class="${cls}" href="#/ia/${encodeURIComponent(d.identifier)}">${screen(iaImg(d.identifier), { four: true, alt: title })}
-    <div><h3>${esc(title)}</h3>${y ? `<p>${esc(y)}</p>` : ''}</div></a>`;
+    <div><h3>${esc(title)}</h3>${meta || cc ? `<p>${esc(meta)} ${cc}</p>` : ''}</div></a>`;
 }
 function savedCard(x, cls = 'card') {
   const four = x.kind === 'ia';
   return `<a class="${cls}${four ? ' small' : ''}" href="${esc(x.href)}">${screen(x.img, { four, p: x.t ? pct(x) : 0, alt: x.title })}
     <div><h3>${esc(x.title)}</h3>${x.sub ? `<p>${esc(x.sub)}</p>` : ''}</div></a>`;
 }
-function row(id, title, note, inner) {
+function elsewhereCard(e) {
+  return `<a class="card out" href="${esc(e.url)}" target="_blank" rel="noopener">
+    <div class="screen"><div class="blank brand">${esc(e.name)}</div></div>
+    <div><h3>${esc(e.name)} ${ICON.out}</h3><p>${esc(e.what)}</p></div></a>`;
+}
+function row(id, title, note, inner, more) {
   return `<section class="row wrap" aria-labelledby="h-${id}">
     <div class="rowhead"><div><h2 id="h-${id}">${esc(title)}</h2>${note ? `<p>${esc(note)}</p>` : ''}</div>
-      <div class="arrows"><button type="button" data-scroll="-1" data-target="s-${id}" aria-label="Scroll ${esc(title)} back">‹</button><button type="button" data-scroll="1" data-target="s-${id}" aria-label="Scroll ${esc(title)} on">›</button></div></div>
+      <div class="rowtools">${more ? `<a class="seeall" href="${esc(more)}">See all</a>` : ''}<div class="arrows"><button type="button" data-scroll="-1" data-target="s-${id}" aria-label="Scroll ${esc(title)} back">‹</button><button type="button" data-scroll="1" data-target="s-${id}" aria-label="Scroll ${esc(title)} on">›</button></div></div></div>
     <div class="shelf" id="s-${id}">${inner}</div></section>`;
 }
 function continueItems() {
-  return Object.entries(progress)
-    .filter(([, p]) => p.t > 30 && !watched(p) && p.href)
+  return Object.entries(progress).filter(([, p]) => p.t > 30 && !watched(p) && p.href)
     .sort((a, b) => b[1].at - a[1].at).slice(0, 14).map(([, p]) => p);
 }
 function listButton(key, meta) {
@@ -166,24 +265,53 @@ function loadYT() {
 }
 function blocked(stage, text, href, label) {
   const d = document.createElement('div'); d.className = 'blocked';
-  d.innerHTML = `<p></p><p><a class="btn play" target="_blank" rel="noopener"></a></p>`;
+  d.innerHTML = '<p></p><p><a class="btn play" target="_blank" rel="noopener"></a></p>';
   d.querySelector('p').textContent = text;
   const a = d.querySelector('a'); a.href = href; a.textContent = label;
   stage.appendChild(d);
 }
+// Plays one YouTube video in the stage and keeps its progress.
+async function mountYT(stage, vid, meta, onEnd) {
+  stopPlayback();
+  stage.classList.add('on');
+  stage.innerHTML = '<div id="ytp"></div>';
+  const key = 'yt:' + vid, saved = progress[key];
+  const start = saved && !watched(saved) ? Math.max(0, saved.t - 3) : 0;
+  const watchUrl = 'https://www.youtube.com/watch?v=' + encodeURIComponent(vid);
+  let YT;
+  try { YT = await loadYT(); } catch (e) { blocked(stage, 'The YouTube player didn’t load. You can still watch this on YouTube.', watchUrl, 'Watch on YouTube'); return; }
+  if (!stage.isConnected || !$('#ytp')) return;
+  const player = new YT.Player('ytp', {
+    host: 'https://www.youtube-nocookie.com', videoId: vid,
+    playerVars: { autoplay: 1, start, rel: 0, playsinline: 1 },
+    events: {
+      onReady: e => { try { e.target.playVideo(); } catch (_) { /* needs a tap */ } },
+      onStateChange: e => { if (e.data === YT.PlayerState.ENDED) { const d = meta.d || player.getDuration(); saveProgress(key, d, d, meta); onEnd && onEnd(); } },
+      onError: () => blocked(stage, 'This video won’t play inside Rerun. It may have been removed, or its channel only allows it on YouTube.', watchUrl, 'Watch on YouTube'),
+    },
+  });
+  current = { player, timer: setInterval(() => {
+    try { if (player.getPlayerState?.() === 1) saveProgress(key, player.getCurrentTime(), player.getDuration() || meta.d, meta); } catch (_) { /* gone */ }
+  }, 5000) };
+}
 
 /* ---------- pages ---------- */
 function setTitle(t) { document.title = t ? `${t} | Rerun` : 'Rerun'; }
+const filterURL = f => {
+  const p = new URLSearchParams();
+  for (const k of Object.keys(DEFAULTS)) if (f[k] != null && String(f[k]) !== String(DEFAULTS[k])) p.set(k, f[k]);
+  const s = p.toString(); return '#/browse' + (s ? '?' + s : '');
+};
 
 function renderHome() {
   setTitle('');
   const pick = SHOWS[Math.floor(Math.random() * SHOWS.length)];
-  let hero = '';
+  let html = '';
   if (pick) {
     const r = resumePoint(pick);
     const ep = pick.seasons[r.si].eps[r.ei];
     const label = r.resumed ? `Resume ${ep.l || ''}`.trim() : `Play ${ep.l || 'first episode'}`;
-    hero = `<section class="wrap hero">
+    html += `<section class="wrap hero">
       <div><h1>${esc(pick.title)}</h1>
         <p class="about">${esc(pick.years)}, ${epCount(pick)} episodes</p>
         <p class="blurb">${esc(pick.blurb)}</p>
@@ -194,23 +322,25 @@ function renderHome() {
   }
   const cont = continueItems();
   const saved = Object.values(myList).sort((a, b) => b.at - a.at);
-  let html = hero;
   if (cont.length) html += row('continue', 'Continue watching', '', cont.map(x => savedCard(x)).join(''));
-  if (saved.length) html += row('mylist', 'My list', '', saved.map(x => savedCard(x)).join(''));
+  if (saved.length) html += row('mylist', 'My list', '', saved.map(x => savedCard(x)).join(''), '#/list');
+  html += `<section class="wrap row" aria-labelledby="h-genres"><div class="rowhead"><h2 id="h-genres">Browse by genre</h2></div>
+    <div class="chips">${Object.entries(GENRES).filter(([k]) => k !== 'scifi_horror').map(([k, g]) => `<a href="${esc(filterURL({ genre: k }))}">${esc(g[0])}</a>`).join('')}<a href="#/browse">Everything</a></div></section>`;
   for (const r of C4_ROWS) {
     const shows = SHOWS.filter(s => s.row === r.row);
-    if (shows.length) html += row(r.row, r.title, C4_NOTE, shows.map(s => showCard(s)).join(''));
+    if (shows.length) html += row(r.row, r.title, C4_NOTE, shows.map(s => showCard(s)).join(''), filterURL({ src: 'ch4', genre: Object.keys(GENRES).find(k => GENRES[k][2] === r.row) }));
   }
-  for (const r of IA_ROWS) html += row(r.key, r.title, r.note, '<p class="loading">Tuning in…</p>');
+  HOME_IA_ROWS.forEach((r, i) => {
+    html += row(r.key, r.title, r.note, '<p class="loading">Tuning in…</p>', filterURL(r.f));
+    if (i === 2) html += row('elsewhere', 'Watch free elsewhere', 'More free films on other UK services. These open in a new tab.', ELSEWHERE.map(elsewhereCard).join(''));
+  });
   main.innerHTML = html;
-  for (const r of IA_ROWS) {
+  for (const r of HOME_IA_ROWS) {
     const shelf = $('#s-' + r.key);
-    iaSearch(r.q).then(docs => {
+    iaSearch({ ...DEFAULTS, ...r.f }).then(({ docs }) => {
       if (!shelf.isConnected) return;
       shelf.innerHTML = docs.length ? docs.map(d => iaCard(d)).join('') : '<p class="note">Nothing here right now.</p>';
-    }).catch(() => {
-      if (shelf.isConnected) shelf.innerHTML = '<p class="err">The Internet Archive didn’t answer. Check your connection, then reload the page.</p>';
-    });
+    }).catch(() => { if (shelf.isConnected) shelf.innerHTML = '<p class="err">The Internet Archive didn’t answer. Check your connection, then reload the page.</p>'; });
   }
 }
 
@@ -222,21 +352,30 @@ function resumePoint(sh) {
     if (p && (!best || p.at > best.p.at)) best = { si, ei, p };
   }));
   if (!best) return { si: 0, ei: 0, resumed: false };
-  if (watched(best.p)) { // move on to the next episode
+  if (watched(best.p)) {
     const s = sh.seasons[best.si];
     if (best.ei + 1 < s.eps.length) return { si: best.si, ei: best.ei + 1, resumed: false };
     if (best.si + 1 < sh.seasons.length) return { si: best.si + 1, ei: 0, resumed: false };
   }
   return { si: best.si, ei: best.ei, resumed: !watched(best.p) };
 }
+function posterHTML(img, fallback, alt) {
+  return `<img src="${esc(img)}" alt="" data-label="${esc(alt)}"${fallback ? ` data-fallback="${esc(fallback)}"` : ''}>
+    <button type="button" class="bigplay" aria-label="Play"><span>${ICON.play}</span></button>`;
+}
+function setNow(ep, playing) {
+  const n = $('#now'); if (!n) return;
+  n.innerHTML = `${playing ? 'Now playing: ' : ''}${esc(ep.l ? ep.l + ', ' : '')}${esc(ep.n)}<small>${esc(ep.d ? fmtDur(ep.d) : '')}</small>`;
+}
+const toStage = () => $('#stage')?.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'center' });
 
 function renderShow(id, params) {
   const sh = SHOWS.find(s => s.id === id);
   if (!sh) return renderMissing();
   setTitle(sh.title);
   const r = resumePoint(sh);
-  let si = params.has('s') ? Math.min(Math.max(0, parseInt(params.get('s'), 10) || 0), sh.seasons.length - 1) : r.si;
-  let ei = params.has('e') ? Math.min(Math.max(0, parseInt(params.get('e'), 10) || 0), sh.seasons[si].eps.length - 1) : (si === r.si ? r.ei : 0);
+  const si = params.has('s') ? Math.min(Math.max(0, parseInt(params.get('s'), 10) || 0), sh.seasons.length - 1) : r.si;
+  const ei = params.has('e') ? Math.min(Math.max(0, parseInt(params.get('e'), 10) || 0), sh.seasons[si].eps.length - 1) : (si === r.si ? r.ei : 0);
   const ep = sh.seasons[si].eps[ei];
   main.innerHTML = `<div class="wrap">
     <a class="back" href="#/">‹ All programmes</a>
@@ -253,75 +392,62 @@ function renderShow(id, params) {
       ${sh.seasons.length > 1 ? `<div class="tabs" role="tablist" aria-label="Series">${sh.seasons.map((s, i) => `<button type="button" role="tab" data-season="${i}" aria-selected="${i === si}">${esc(s.label)}</button>`).join('')}</div>` : ''}
       <ol class="eps" id="eps"></ol>
     </section></div>`;
-  const state = { sh, si, ei };
+  const state = { si, ei, view: si, playing: false };
   const drawEps = () => {
-    const s = sh.seasons[state.si];
+    const s = sh.seasons[state.view];
     $('#eps').innerHTML = s.eps.map((e, i) => {
       const p = progress['yt:' + e.v];
-      return `<li><button type="button" class="ep" data-ep="${i}" aria-current="${state.playing && i === state.ei}">
+      return `<li><button type="button" class="ep" data-ep="${i}" aria-current="${state.playing && state.view === state.si && i === state.ei}">
         ${screen(ytImg(e.v, 'mqdefault'), { p: pct(p), alt: e.n })}
         <span><span class="lab">${esc(e.l || 'Episode ' + (i + 1))}</span><span class="nm">${esc(e.n)}</span>
         <span class="du">${esc(fmtDur(e.d))}${watched(p) ? ' <span class="done">Watched</span>' : ''}</span></span></button></li>`;
     }).join('');
   };
-  drawEps();
-  setNow(sh.title, ep);
-  $('#stage .bigplay').addEventListener('click', () => playYT(state, drawEps));
+  const play = () => {
+    const s = sh.seasons[state.si], e = s.eps[state.ei];
+    state.playing = true; state.view = state.si;
+    main.querySelectorAll('.tabs button').forEach((b, i) => b.setAttribute('aria-selected', i === state.si));
+    setNow(e, true); drawEps();
+    history.replaceState(null, '', `#/show/${sh.id}?s=${state.si}&e=${state.ei}`);
+    const meta = { kind: 'yt', show: sh.id, title: sh.title, sub: [e.l, e.n].filter(Boolean).join(', '), img: ytImg(e.v), href: `#/show/${sh.id}?s=${state.si}&e=${state.ei}&play=1`, d: e.d };
+    mountYT($('#stage'), e.v, meta, () => { if (state.ei + 1 < s.eps.length) { state.ei++; play(); } else drawEps(); });
+  };
+  drawEps(); setNow(ep);
+  $('#stage .bigplay').addEventListener('click', play);
   main.querySelector('.tabs')?.addEventListener('click', e => {
     const b = e.target.closest('[data-season]'); if (!b) return;
-    state.si = +b.dataset.season;
+    state.view = +b.dataset.season;
     main.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', x === b));
     drawEps();
   });
   $('#eps').addEventListener('click', e => {
     const b = e.target.closest('[data-ep]'); if (!b) return;
-    state.ei = +b.dataset.ep; playYT(state, drawEps);
-    $('#stage').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+    state.si = state.view; state.ei = +b.dataset.ep; play(); toStage();
   });
-  if (params.get('play') === '1') playYT(state, drawEps);
+  if (params.get('play') === '1') play();
 }
-function posterHTML(img, fallback, alt) {
-  return `<img src="${esc(img)}" alt="" data-label="${esc(alt)}" data-fallback="${esc(fallback)}">
-    <button type="button" class="bigplay" aria-label="Play"><span>${ICON.play}</span></button>`;
-}
-function setNow(title, ep, playing) {
-  const n = $('#now'); if (!n) return;
-  n.innerHTML = `${playing ? 'Now playing: ' : ''}${esc(ep.l ? ep.l + ', ' : '')}${esc(ep.n)}<small>${esc(fmtDur(ep.d))}</small>`;
-}
-async function playYT(state, redraw) {
-  const { sh } = state;
-  const s = sh.seasons[state.si], ep = s.eps[state.ei], key = 'yt:' + ep.v;
-  const stage = $('#stage');
-  stopPlayback();
-  state.playing = true;
-  stage.classList.add('on');
-  stage.innerHTML = '<div id="ytp"></div>';
-  setNow(sh.title, ep, true); redraw();
-  history.replaceState(null, '', `#/show/${sh.id}?s=${state.si}&e=${state.ei}`);
-  const saved = progress[key];
-  const start = saved && !watched(saved) ? Math.max(0, saved.t - 3) : 0;
-  const meta = { kind: 'yt', show: sh.id, title: sh.title, sub: [ep.l, ep.n].filter(Boolean).join(', '), img: ytImg(ep.v), href: `#/show/${sh.id}?s=${state.si}&e=${state.ei}&play=1`, d: ep.d };
-  const watchUrl = 'https://www.youtube.com/watch?v=' + encodeURIComponent(ep.v);
-  let YT;
-  try { YT = await loadYT(); } catch (e) { blocked(stage, 'The YouTube player didn’t load. You can still watch this episode on YouTube.', watchUrl, 'Watch on YouTube'); return; }
-  if (!stage.isConnected || !$('#ytp')) return;
-  const player = new YT.Player('ytp', {
-    host: 'https://www.youtube-nocookie.com', videoId: ep.v,
-    playerVars: { autoplay: 1, start, rel: 0, playsinline: 1 },
-    events: {
-      onReady: e => { try { e.target.playVideo(); } catch (_) { /* needs a tap */ } },
-      onStateChange: e => {
-        if (e.data === YT.PlayerState.ENDED) {
-          saveProgress(key, ep.d, ep.d, meta);
-          if (state.ei + 1 < s.eps.length) { state.ei++; playYT(state, redraw); } else redraw();
-        }
-      },
-      onError: () => blocked(stage, 'This episode won’t play inside Rerun. It may have been removed, or the channel only allows it on YouTube.', watchUrl, 'Watch on YouTube'),
-    },
-  });
-  current = { player, timer: setInterval(() => {
-    try { if (player.getPlayerState?.() === 1) saveProgress(key, player.getCurrentTime(), player.getDuration() || ep.d, meta); } catch (_) { /* player gone */ }
-  }, 5000) };
+
+/* A single YouTube video added by link */
+async function renderYT(id, params) {
+  if (!okYT(id)) return renderMissing();
+  setTitle('YouTube');
+  main.innerHTML = `<div class="wrap"><a class="back" href="#/list">‹ My list</a>
+    <div class="detail"><div class="stage"><div class="screen" id="stage">${posterHTML(ytImg(id, 'maxresdefault'), ytImg(id), 'YouTube')}</div><p class="nowplaying" id="now"></p></div>
+    <div class="side" id="side"><p class="loading">Tuning in…</p></div></div></div>`;
+  let info = { title: 'YouTube video', author_name: '' };
+  try { info = await getJSON('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id)); } catch (e) { /* keep fallback */ }
+  if (!$('#side')) return;
+  const title = String(info.title || 'YouTube video');
+  setTitle(title);
+  const meta = { kind: 'yt', title, sub: info.author_name ? 'From ' + info.author_name : 'YouTube', img: ytImg(id), href: `#/yt/${id}?play=1` };
+  $('#side').innerHTML = `<h1></h1><p class="about"></p><div class="acts">${listButton('yt:' + id, { ...meta, href: '#/yt/' + id })}</div>
+    <p class="credit">Plays from <a href="https://www.youtube.com/watch?v=${esc(id)}" target="_blank" rel="noopener">YouTube</a>.</p>`;
+  $('#side h1').textContent = title;
+  $('#side .about').textContent = info.author_name ? 'From ' + info.author_name : '';
+  const play = () => { setNow({ n: title }, true); mountYT($('#stage'), id, meta); };
+  setNow({ n: title });
+  $('#stage .bigplay')?.addEventListener('click', play);
+  if (params.get('play') === '1') play();
 }
 
 /* Internet Archive items */
@@ -349,8 +475,8 @@ async function renderIA(id, params) {
   main.innerHTML = '<div class="wrap"><a class="back" href="#/">‹ All programmes</a><p class="loading">Tuning in…</p></div>';
   let meta;
   try { meta = await getJSON('https://archive.org/metadata/' + encodeURIComponent(id)); }
-  catch (e) { main.innerHTML = `<div class="wrap"><a class="back" href="#/">‹ All programmes</a><p class="err">The Internet Archive didn’t answer. Check your connection and try again.</p></div>`; return; }
-  if (location.hash.split('?')[0] !== '#/ia/' + encodeURIComponent(id)) return; // moved on while loading
+  catch (e) { main.innerHTML = '<div class="wrap"><a class="back" href="#/">‹ All programmes</a><p class="err">The Internet Archive didn’t answer. Check your connection and try again.</p></div>'; return; }
+  if (location.hash.split('?')[0] !== '#/ia/' + encodeURIComponent(id)) return;
   const m = meta?.metadata;
   if (!m) return renderMissing();
   const title = String(first(m.title) || id), y = yearOf(m);
@@ -359,9 +485,12 @@ async function renderIA(id, params) {
   const eps = iaEpisodes(id, meta);
   const restricted = meta.is_dark || m['access-restricted-item'] === 'true' || [].concat(m.collection || []).includes('inlibrary');
   const details = 'https://archive.org/details/' + encodeURIComponent(id);
+  const lic = licenceName(m.licenseurl);
+  const reviews = (meta.reviews || []).map(r => +r.stars).filter(n => n > 0);
+  const avg = reviews.length ? reviews.reduce((a, b) => a + b, 0) / reviews.length : 0;
   const listMeta = { kind: 'ia', title, sub: y, img: iaImg(id), href: '#/ia/' + encodeURIComponent(id) };
   let ei = Math.max(0, eps.findIndex(e => e.file === params.get('f')));
-  if (!params.get('f')) { // resume the most recent episode of this item
+  if (!params.get('f')) {
     let best = -1, at = 0;
     eps.forEach((e, i) => { const p = progress[`ia:${id}/${e.file}`]; if (p && p.at > at) { at = p.at; best = i; } });
     if (best >= 0) ei = best;
@@ -371,13 +500,13 @@ async function renderIA(id, params) {
     <div class="detail">
       <div class="stage"><div class="screen four" id="stage">${eps.length && !restricted ? posterHTML(iaImg(id), '', title) : `<img src="${esc(iaImg(id))}" alt="" data-label="${esc(title)}">`}</div><p class="nowplaying" id="now"></p></div>
       <div class="side"><h1>${esc(title)}</h1>
-        <p class="about">${esc([y, eps.length > 1 ? eps.length + ' episodes' : fmtDur(eps[0]?.d)].filter(Boolean).join(', '))}</p>
-        ${desc ? `<p class="desc clip" id="desc"></p><button type="button" class="linkbtn" id="more" hidden>Read more</button>` : ''}
+        <p class="about">${esc([y, eps.length > 1 ? eps.length + ' parts' : fmtDur(eps[0]?.d), avg ? `★ ${avg.toFixed(1)} from ${reviews.length} ${reviews.length === 1 ? 'review' : 'reviews'}` : ''].filter(Boolean).join(', '))}</p>
+        ${desc ? '<p class="desc clip" id="desc"></p><button type="button" class="linkbtn" id="more" hidden>Read more</button>' : ''}
         <div class="acts">${listButton('ia:' + id, listMeta)}</div>
-        <p class="credit">From the <a href="${esc(details)}" target="_blank" rel="noopener">Internet Archive</a>.</p>
+        <p class="credit">From the <a href="${esc(details)}" target="_blank" rel="noopener">Internet Archive</a>${lic ? `. ${esc(lic)}` : ''}.</p>
       </div>
     </div>
-    ${eps.length > 1 ? `<section class="row" aria-labelledby="eph"><div class="side"><h2 id="eph">Episodes</h2></div><ol class="eps" id="eps"></ol></section>` : ''}
+    ${eps.length > 1 ? '<section class="row" aria-labelledby="eph"><div class="side"><h2 id="eph">Parts</h2></div><ol class="eps" id="eps"></ol></section>' : ''}
   </div>`;
   if (desc) {
     const d = $('#desc'); d.textContent = desc;
@@ -389,6 +518,7 @@ async function renderIA(id, params) {
     return;
   }
   const state = { ei, playing: false };
+  const epInfo = i => ({ l: eps.length > 1 ? `Part ${i + 1}` : '', n: eps.length > 1 ? eps[i].name : title, d: eps[i].d });
   const drawEps = () => {
     const list = $('#eps'); if (!list) return;
     list.innerHTML = eps.map((e, i) => {
@@ -402,11 +532,9 @@ async function renderIA(id, params) {
   const play = () => {
     stopPlayback();
     const e = eps[state.ei], key = `ia:${id}/${e.file}`;
-    state.playing = true; drawEps();
-    setNow(title, { l: eps.length > 1 ? `Part ${state.ei + 1}` : '', n: eps.length > 1 ? e.name : title, d: e.d }, true);
+    state.playing = true; drawEps(); setNow(epInfo(state.ei), true);
     history.replaceState(null, '', `#/ia/${encodeURIComponent(id)}?f=${encodeURIComponent(e.file)}`);
-    stage.classList.add('on');
-    stage.innerHTML = '';
+    stage.classList.add('on'); stage.innerHTML = '';
     const v = document.createElement('video');
     v.controls = true; v.playsInline = true; v.preload = 'metadata'; v.poster = iaImg(id);
     stage.appendChild(v);
@@ -425,15 +553,104 @@ async function renderIA(id, params) {
     v.play().catch(() => { /* the browser wants a tap on play */ });
     current = { video: v, timer: 0 };
   };
-  drawEps();
-  setNow(title, { l: eps.length > 1 ? `Part ${ei + 1}` : '', n: eps.length > 1 ? eps[ei].name : title, d: eps[ei].d });
+  drawEps(); setNow(epInfo(ei));
   stage.querySelector('.bigplay')?.addEventListener('click', play);
   $('#eps')?.addEventListener('click', ev => {
     const b = ev.target.closest('[data-ep]'); if (!b) return;
-    state.ei = +b.dataset.ep; play();
-    stage.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+    state.ei = +b.dataset.ep; play(); toStage();
   });
   if (params.get('play') === '1') play();
+}
+
+/* Browse: filters across Channel 4 shows and the Internet Archive */
+function readFilters(params) {
+  const pick = (k, allowed) => { const v = params.get(k); return v != null && allowed.includes(v) ? v : DEFAULTS[k]; };
+  return {
+    src: pick('src', Object.keys(SOURCES)), type: pick('type', Object.keys(TYPES)),
+    genre: pick('genre', ['all', ...Object.keys(GENRES)]), decade: pick('decade', ['all', ...DECADES.map(d => d[0])]),
+    len: pick('len', ['all', ...Object.keys(LENGTHS)]), rating: +pick('rating', ['0', '3', '4']) || 0, sort: pick('sort', Object.keys(SORTS)),
+  };
+}
+function select(name, label, options, value) {
+  return `<label class="field"><span>${esc(label)}</span><select name="${name}">${Object.entries(options).map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(value) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+}
+function showMatches(sh, f) {
+  if (!(f.src === 'all' || f.src === 'ch4') || !(f.type === 'all' || f.type === 'tv') || +f.rating) return false;
+  if (f.genre !== 'all' && GENRES[f.genre]?.[2] !== sh.row) return false;
+  const d = DECADES.find(x => x[0] === f.decade);
+  if (d) { const y = showYear(sh); if (y < d[2] || y > d[3]) return false; }
+  if (f.len !== 'all' && !lengthOk(Math.round(showMins(sh)), f.len)) return false;
+  return true;
+}
+let browseToken = 0;
+function renderBrowse(params) {
+  const f = readFilters(params);
+  setTitle('Browse');
+  const genreOpts = { all: 'Any genre' }; Object.entries(GENRES).forEach(([k, g]) => { genreOpts[k] = g[0]; });
+  const decadeOpts = { all: 'Any decade' }; DECADES.forEach(d => { decadeOpts[d[0]] = d[1]; });
+  const lenOpts = { all: 'Any length' }; Object.entries(LENGTHS).forEach(([k, l]) => { lenOpts[k] = l[0]; });
+  const typeOpts = {}; Object.entries(TYPES).forEach(([k, t]) => { typeOpts[k] = t[0]; });
+  const sortOpts = {}; Object.entries(SORTS).forEach(([k, s]) => { sortOpts[k] = s[0]; });
+  main.innerHTML = `<div class="wrap"><div class="pagehead"><h1>Browse</h1><p>Everything Rerun can play, from Channel 4 and the Internet Archive.</p></div>
+    <form class="filters" id="filters" aria-label="Filters">
+      ${select('genre', 'Genre', genreOpts, f.genre)}${select('type', 'Type', typeOpts, f.type)}${select('decade', 'Decade', decadeOpts, f.decade)}
+      ${select('len', 'Length', lenOpts, f.len)}${select('rating', 'Rating', RATINGS, f.rating)}${select('src', 'Source', SOURCES, f.src)}
+      ${select('sort', 'Sort by', sortOpts, f.sort)}
+      <button type="button" class="linkbtn" id="reset">Clear filters</button>
+    </form>
+    <p class="count" id="count" aria-live="polite"></p>
+    <div class="grid" id="results"></div>
+    <p class="morewrap"><button type="button" class="btn quiet" id="loadmore" hidden>Show more</button></p></div>`;
+  $('#filters').addEventListener('change', () => {
+    const nf = { ...DEFAULTS };
+    for (const [k, v] of new FormData($('#filters')).entries()) nf[k] = k === 'rating' ? +v : v;
+    history.replaceState(null, '', filterURL(nf));
+    loadBrowse(nf);
+  });
+  $('#reset').addEventListener('click', () => { history.replaceState(null, '', '#/browse'); renderBrowse(new URLSearchParams()); });
+  loadBrowse(f);
+}
+async function loadBrowse(f) {
+  const token = ++browseToken;
+  const box = $('#results'), count = $('#count'), more = $('#loadmore');
+  const shows = SHOWS.filter(s => showMatches(s, f));
+  box.innerHTML = shows.map(s => showCard(s)).join('');
+  more.hidden = true; count.classList.remove('err');
+  const notes = [];
+  if (+f.rating && (f.src === 'all' || f.src === 'ch4')) notes.push('Channel 4 shows have no ratings, so they’re hidden while you filter by rating.');
+  if (f.len !== 'all' && f.src !== 'ch4') notes.push('Archive items with no running time listed are hidden while you filter by length.');
+  if (f.src === 'ch4') {
+    count.textContent = `${shows.length} Channel 4 ${shows.length === 1 ? 'show' : 'shows'}. ${notes.join(' ')}`;
+    if (!shows.length) box.innerHTML = '<p class="empty">No Channel 4 shows match. Try fewer filters.</p>';
+    return;
+  }
+  count.textContent = 'Searching…';
+  let page = 0, shown = 0, total = 0;
+  const step = async () => {
+    let added = 0, tries = 0;
+    while (tries < 4) {
+      page++; tries++;
+      let res;
+      try { res = await iaSearch(f, { page, rows: 60 }); } catch (e) {
+        if (token !== browseToken) return;
+        count.textContent = 'The Internet Archive didn’t answer. Check your connection and try again.'; count.classList.add('err'); return;
+      }
+      if (token !== browseToken) return;
+      total = res.total;
+      const docs = res.docs.filter(d => lengthOk(runtimeMin(d.runtime), f.len));
+      box.insertAdjacentHTML('beforeend', docs.map(d => iaCard(d, 'card')).join(''));
+      added += docs.length; shown += docs.length;
+      if (f.len === 'all' || added >= 24 || page * 60 >= total) break;
+    }
+    const parts = [];
+    if (shows.length) parts.push(`${shows.length} Channel 4 ${shows.length === 1 ? 'show' : 'shows'}`);
+    parts.push(f.len === 'all' ? `${num(total)} from the Internet Archive` : `${num(shown)} from the Internet Archive so far`);
+    count.textContent = parts.join(' and ') + '. ' + notes.join(' ');
+    if (!shows.length && !shown && page * 60 >= total) box.innerHTML = '<p class="empty">Nothing matches all of those filters. Try removing one.</p>';
+    more.hidden = page * 60 >= total;
+  };
+  more.onclick = () => { more.hidden = true; step(); };
+  await step();
 }
 
 function renderSearch(q) {
@@ -444,15 +661,14 @@ function renderSearch(q) {
   const shows = ql ? SHOWS.filter(s => s.title.toLowerCase().includes(ql) || s.blurb.toLowerCase().includes(ql)) : [];
   const words = q.replace(/[+\-!(){}\[\]^"~*?:\\/&|]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 8);
   main.innerHTML = `<div class="wrap"><div class="pagehead"><h1>${q ? 'Results for “' + esc(q) + '”' : 'Search'}</h1>
-      <p>Channel 4 programmes and public-domain films and TV.</p></div>
+      <p>Channel 4 programmes, plus films and TV from the Internet Archive.</p></div>
     ${shows.length ? `<section class="row"><div class="rowhead"><h2>Channel 4</h2></div><div class="grid">${shows.map(s => showCard(s)).join('')}</div></section>` : ''}
     <section class="row"><div class="rowhead"><h2>From the Internet Archive</h2></div><div class="grid" id="iares"><p class="loading">Searching…</p></div></section></div>`;
   const box = $('#iares');
   if (!words.length) { box.innerHTML = '<p class="note">Type a title, a star or a year in the search box.</p>'; return; }
-  const terms = words.map(w => `(title:(${w}) OR subject:(${w}) OR creator:(${w}))`).join(' AND ');
-  iaSearch(`collection:(${IA_COLLECTIONS}) AND ${terms}`, 48).then(docs => {
+  iaSearch({ ...DEFAULTS }, { rows: 60, words }).then(({ docs }) => {
     if (!box.isConnected) return;
-    box.innerHTML = docs.length ? docs.map(d => iaCard(d, 'card')).join('') : `<p class="note">No public-domain films or TV match “${esc(q)}”. Try fewer words.</p>`;
+    box.innerHTML = docs.length ? docs.map(d => iaCard(d, 'card')).join('') : `<p class="note">Nothing on the Internet Archive matches “${esc(q)}”. Try fewer words.</p>`;
   }).catch(() => { if (box.isConnected) box.innerHTML = '<p class="err">The Internet Archive didn’t answer. Check your connection and try again.</p>'; });
 }
 
@@ -460,8 +676,27 @@ function renderList() {
   setTitle('My list');
   const saved = Object.values(myList).sort((a, b) => b.at - a.at);
   main.innerHTML = `<div class="wrap"><div class="pagehead"><h1>My list</h1><p>Saved in this browser.</p></div>
+    <form class="addyt" id="addyt"><label for="ytlink">Add a film or video from YouTube</label>
+      <div><input id="ytlink" type="url" inputmode="url" placeholder="Paste a YouTube link" autocomplete="off"><button class="btn play" type="submit">Add</button></div>
+      <p class="note" id="ytmsg">Only add videos posted by the people who own them, such as a studio’s or broadcaster’s official channel.</p></form>
     ${saved.length ? `<div class="grid">${saved.map(x => savedCard(x)).join('')}</div>`
       : '<p class="empty">Nothing saved yet. Open any programme or film and choose “Add to my list”.</p>'}</div>`;
+  $('#addyt').addEventListener('submit', async e => {
+    e.preventDefault();
+    const raw = $('#ytlink').value.trim(), msg = $('#ytmsg');
+    const m = raw.match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|\/live\/)([A-Za-z0-9_-]{11})/);
+    const id = m ? m[1] : (okYT(raw) ? raw : '');
+    if (!id) { msg.textContent = 'That doesn’t look like a YouTube video link. Copy the link from the Share button on YouTube and try again.'; msg.className = 'err'; return; }
+    msg.textContent = 'Checking the video…'; msg.className = 'note';
+    try {
+      const info = await getJSON('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id));
+      myList['yt:' + id] = { kind: 'yt', title: String(info.title || 'YouTube video'), sub: info.author_name ? 'From ' + info.author_name : 'YouTube', img: ytImg(id), href: '#/yt/' + id, at: Date.now() };
+      store.set('list', myList);
+      renderList();
+    } catch (err) {
+      msg.textContent = 'That video can’t be played on other websites, or it doesn’t exist. You can still watch it on YouTube.'; msg.className = 'err';
+    }
+  });
 }
 function renderMissing() {
   setTitle('Not found');
@@ -478,11 +713,15 @@ function route() {
   let parts;
   try { parts = path.split('/').map(decodeURIComponent); } catch (e) { parts = ['']; }
   const page = parts[0] || '';
-  document.querySelectorAll('[data-nav]').forEach(a => a.toggleAttribute('aria-current', (a.dataset.nav === 'home' && !page) || a.dataset.nav === page));
-  document.querySelectorAll('[data-nav][aria-current]').forEach(a => a.setAttribute('aria-current', 'page'));
+  document.querySelectorAll('[data-nav]').forEach(a => {
+    const on = (a.dataset.nav === 'home' && !page) || a.dataset.nav === page;
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
   if (page !== 'search') $('#q').value = '';
   if (page === 'show') renderShow(parts[1], params);
   else if (page === 'ia') renderIA(parts[1], params);
+  else if (page === 'yt') renderYT(parts[1], params);
+  else if (page === 'browse') renderBrowse(params);
   else if (page === 'search') renderSearch(parts.slice(1).join('/'));
   else if (page === 'list') renderList();
   else renderHome();
@@ -499,7 +738,7 @@ document.addEventListener('click', e => {
   const s = e.target.closest('[data-scroll]');
   if (s) {
     const shelf = document.getElementById(s.dataset.target);
-    shelf?.scrollBy({ left: +s.dataset.scroll * shelf.clientWidth * 0.85, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    shelf?.scrollBy({ left: +s.dataset.scroll * shelf.clientWidth * 0.85, behavior: reduceMotion() ? 'auto' : 'smooth' });
     return;
   }
   const l = e.target.closest('[data-list]');
