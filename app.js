@@ -52,12 +52,14 @@ const DECADES = [['pre1920', 'Before 1920', 1880, 1919], ['1920', '1920s', 1920,
   ['1950', '1950s', 1950, 1959], ['1960', '1960s', 1960, 1969], ['1970', '1970s', 1970, 1979], ['1980', '1980s', 1980, 1989],
   ['1990', '1990s', 1990, 1999], ['2000', '2000s', 2000, 2009], ['2010', '2010s', 2010, 2019], ['2020', '2020s', 2020, 2029]];
 const LENGTHS = { short: ['Under 30 minutes', 0, 30], mid: ['30 to 60 minutes', 30, 60], feature: ['1 hour to 1 hr 40', 60, 100], long: ['Over 1 hr 40', 100, 1e6] };
-const RATINGS = { 0: 'Any rating', 3: '3 stars and up', 4: '4 stars and up' };
+const RATINGS = { '0': 'Any rating', '3': 'Archive: 3 stars and up', '4': 'Archive: 4 stars and up', t6: 'TMDB: 6 and up', t7: 'TMDB: 7 and up', t8: 'TMDB: 8 and up' };
 const SORTS = { popular: ['Most watched', 'downloads desc'], rated: ['Highest rated', 'avg_rating desc'], oldest: ['Oldest first', 'year asc'], newest: ['Newest first', 'year desc'], added: ['Recently added', 'publicdate desc'] };
-const DEFAULTS = { src: 'all', type: 'all', genre: 'all', decade: 'all', len: 'all', rating: 0, sort: 'popular' };
+const DEFAULTS = { src: 'all', type: 'all', genre: 'all', decade: 'all', len: 'all', rating: '0', sort: 'popular' };
+const isArchiveRating = r => r === '3' || r === '4';
+const tmdbMin = r => (/^t\d$/.test(r) ? +r.slice(1) : 0);
 
 const HOME_IA_ROWS = [
-  { key: 'toprated', title: 'Highest rated', note: 'Rated four stars or more by Internet Archive viewers', f: { rating: 4, sort: 'rated' } },
+  { key: 'toprated', title: 'Highest rated', note: 'Rated four stars or more by Internet Archive viewers', f: { rating: '4', sort: 'rated' } },
   { key: 'tv', title: 'Classic TV', note: 'Mostly American television from the 1940s to the 60s', f: { type: 'tv' } },
   { key: 'films', title: 'Classic films', note: 'Public-domain films from the Internet Archive', f: { type: 'films', src: 'pd' } },
   { key: 'crime', title: 'Crime and noir', note: 'From the Internet Archive', f: { type: 'films', genre: 'crime' } },
@@ -72,6 +74,7 @@ const ELSEWHERE = [
   { name: 'BBC iPlayer', what: 'Films, free with a TV licence', url: 'https://www.bbc.co.uk/iplayer/categories/films/featured' },
   { name: 'Channel 4', what: 'Film4 films, free with ads', url: 'https://www.channel4.com/categories/film' },
   { name: 'ITVX', what: 'Films, free with ads', url: 'https://www.itv.com/watch/categories/films/all' },
+  { name: 'TPTV Encore', what: 'Classic British films, free to register', url: 'https://www.tptvencore.co.uk' },
   { name: 'Tubi', what: 'Films and TV, free with ads', url: 'https://tubitv.com/' },
   { name: 'British Pathé', what: '85,000 newsreels on YouTube', url: 'https://www.youtube.com/user/britishpathe' },
 ];
@@ -172,7 +175,7 @@ function iaQuery(f, words = []) {
   const parts = ['mediatype:movies', LICENCE[f.src] || LICENCE.all, `collection:(${(TYPES[f.type] || TYPES.all)[1]})`];
   if (GENRES[f.genre]) parts.push(`(${GENRES[f.genre][1]})`);
   const d = DECADES.find(x => x[0] === f.decade); if (d) parts.push(`year:[${d[2]} TO ${d[3]}]`);
-  if (+f.rating) parts.push(`avg_rating:[${+f.rating} TO 5] AND num_reviews:[2 TO 100000000]`);
+  if (isArchiveRating(String(f.rating))) parts.push(`avg_rating:[${f.rating} TO 5] AND num_reviews:[2 TO 100000000]`);
   else if (f.sort === 'rated') parts.push('num_reviews:[3 TO 100000000]');
   if (words.length) parts.push(words.map(w => `(title:(${w}) OR subject:(${w}) OR creator:(${w}))`).join(' AND '));
   return parts.join(' AND ') + IA_SAFE;
@@ -180,7 +183,7 @@ function iaQuery(f, words = []) {
 async function iaSearch(f, { page = 1, rows = 24, words = [] } = {}) {
   const sort = (SORTS[f.sort] || SORTS.popular)[1];
   const url = 'https://archive.org/advancedsearch.php?q=' + encodeURIComponent(iaQuery(f, words)) +
-    ['identifier', 'title', 'year', 'date', 'avg_rating', 'num_reviews', 'runtime', 'licenseurl'].map(x => '&fl%5B%5D=' + x).join('') +
+    ['identifier', 'title', 'year', 'date', 'avg_rating', 'num_reviews', 'runtime', 'licenseurl', 'collection'].map(x => '&fl%5B%5D=' + x).join('') +
     '&sort%5B%5D=' + encodeURIComponent(sort) + `&rows=${rows}&page=${page}&output=json`;
   const d = await getJSON(url);
   return { total: d.response?.numFound || 0, docs: (d.response?.docs || []).filter(x => okId(x.identifier) && x.title) };
@@ -190,19 +193,163 @@ function lengthOk(mins, len) {
   return mins != null && mins >= L[1] && mins < L[2];
 }
 
+/* ---------- TMDB ratings and pictures (only with the viewer's own key, kept in this browser) ---------- */
+const TMDB_IMG = 'https://image.tmdb.org/t/p/';
+const tmKey = () => String(store.get('tmdbKey', '') || '').trim();
+let tmBad = false;
+let tmCache = store.get('tmdb', {});
+let tmSaveT = 0;
+function saveTmCache() {
+  clearTimeout(tmSaveT);
+  tmSaveT = setTimeout(() => {
+    const keys = Object.keys(tmCache);
+    if (keys.length > 3000) keys.sort((a, b) => tmCache[a].at - tmCache[b].at).slice(0, keys.length - 3000).forEach(k => delete tmCache[k]);
+    store.set('tmdb', tmCache);
+  }, 800);
+}
+let tmActive = 0;
+const tmWaiting = [];
+async function tmGet(path, params = {}, key = tmKey()) {
+  if (!key) throw new Error('nokey');
+  while (tmActive >= 4) await new Promise(r => tmWaiting.push(r));
+  tmActive++;
+  try {
+    const url = new URL('https://api.themoviedb.org/3' + path);
+    Object.entries(params).forEach(([a, b]) => url.searchParams.set(a, b));
+    const bearer = key.length > 40; // the long "API Read Access Token"; the short one is the v3 API key
+    if (!bearer) url.searchParams.set('api_key', key);
+    const opts = { headers: bearer ? { Authorization: 'Bearer ' + key, accept: 'application/json' } : { accept: 'application/json' } };
+    let r = await fetch(url, opts);
+    if (r.status === 429) { await new Promise(x => setTimeout(x, 1500)); r = await fetch(url, opts); }
+    if (r.status === 401) { if (key === tmKey()) tmBad = true; throw new Error('badkey'); }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { tmActive--; const next = tmWaiting.shift(); if (next) next(); }
+}
+const normTitle = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^(the|a|an) /, '');
+function cleanTitle(t, kind) {
+  t = String(t || '');
+  const quoted = t.match(/["“]([^"”]{3,})["”]/); if (quoted) t = quoted[1];
+  t = t.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\(.*$/, ' ');
+  t = t.replace(/\b(720p|1080p|480p|hd|restored|remastered|colori[sz]ed|full movie|full length|public domain|feature film|dvd ?rip)\b/gi, ' ');
+  if (kind === 'tv') {
+    t = t.split(/\s+[-–:|]\s+/)[0];
+    t = t.replace(/\b(s\d+\s*e\d+|\d+x\s*\d+|season \d+|episode \d+|ep\.? ?\d+|episodes?|tv[- ]?show|tv series|misc)\b.*$/i, ' ');
+  } else t = t.split(/\s+\|\s+/)[0].replace(/\b(18|19|20)\d{2}\b/g, ' ');
+  return t.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+async function tmSearch(kind, q, year) {
+  const res = await tmGet(kind === 'tv' ? '/search/tv' : '/search/movie', { query: q, include_adult: 'false', language: 'en-GB' });
+  const nq = normTitle(q);
+  let best = null, bestScore = 0;
+  for (const r of (res.results || []).slice(0, 10)) {
+    const name = kind === 'tv' ? r.name : r.title, orig = kind === 'tv' ? r.original_name : r.original_title;
+    const ry = parseInt((kind === 'tv' ? r.first_air_date : r.release_date) || '', 10) || 0;
+    const nn = normTitle(name), no = normTitle(orig);
+    let s;
+    if (nn === nq || no === nq) s = 10;
+    else if (nq.length >= 6 && nn.length >= 6 && (nn.includes(nq) || nq.includes(nn))) s = 5;
+    else continue;
+    if (year && ry) {
+      const d = Math.abs(ry - year);
+      if (kind === 'movie' && d > 1) continue;
+      if (kind === 'tv' && (ry > year + 1 || ry < year - 15)) continue;
+      s += d === 0 ? 3 : 1;
+    } else if (!year && (s < 10 || (r.vote_count || 0) < 20)) continue; // no year: only confident, well-known matches
+    s += Math.min(3, Math.log10((r.vote_count || 0) + 1));
+    if (s > bestScore) {
+      bestScore = s;
+      best = { id: r.id, kind, r: r.vote_average || 0, n: r.vote_count || 0, bd: r.backdrop_path || '', ps: r.poster_path || '', t: name, y: ry, o: String(r.overview || '').slice(0, 700) };
+    }
+  }
+  return best;
+}
+// Archive titles are messy, so try a few readings: the cleaned title, the part before a dash,
+// and any alternative title given in brackets, such as an English title after a foreign one.
+function titleCandidates(title, kind) {
+  const out = [cleanTitle(title, kind)];
+  if (kind === 'movie') {
+    out.push(out[0].split(/\s+[-–]\s+/)[0]);
+    for (const m of String(title).matchAll(/\(([^)]{6,})\)/g)) {
+      const inner = m[1].trim();
+      if (/[a-z]{3}/i.test(inner) && !/\b(restored|remaster|colou?ri[sz]ed|\d{4}|imdb|hd|720p|1080p)\b/i.test(inner)) out.push(cleanTitle(inner, kind));
+    }
+  }
+  return [...new Set(out.filter(q => q.length >= 2))].slice(0, 3);
+}
+const tmPending = new Map();
+function tmdbMatch(title, year, kind) {
+  if (!tmKey() || tmBad) return Promise.resolve(null);
+  const cands = titleCandidates(title, kind);
+  if (!cands.length) return Promise.resolve(null);
+  const q = cands[0];
+  const ck = kind + '|' + normTitle(q) + '|' + (year || '');
+  const c = tmCache[ck];
+  if (c && Date.now() - c.at < 30 * 864e5) return Promise.resolve(c.none ? null : c);
+  if (tmPending.has(ck)) return tmPending.get(ck);
+  const p = (async () => { for (const c of cands) { const b = await tmSearch(kind, c, parseInt(year, 10) || 0); if (b) return b; } return null; })()
+    .then(best => { tmCache[ck] = best ? { ...best, at: Date.now() } : { none: 1, at: Date.now() }; saveTmCache(); return best; })
+    .catch(() => null)
+    .finally(() => tmPending.delete(ck));
+  tmPending.set(ck, p);
+  return p;
+}
+const tmUsable = m => m && m.n >= 5 && m.r > 0;
+const tmText = m => `TMDB ${(+m.r).toFixed(1)}`;
+const tmUrl = m => `https://www.themoviedb.org/${m.kind === 'tv' ? 'tv' : 'movie'}/${encodeURIComponent(m.id)}`;
+function applyTm(card, m) {
+  if (!card.isConnected || !tmUsable(m)) return;
+  const t = card.querySelector('.tm');
+  if (t) { t.textContent = tmText(m); t.hidden = false; }
+  card.querySelector('.ar')?.remove();
+  const img = card.querySelector('.screen img');
+  if (m.bd && img && !card.dataset.keepimg) { img.removeAttribute('data-fallback'); img.src = TMDB_IMG + 'w500' + m.bd; }
+}
+async function enrichCard(card) {
+  const m = await tmdbMatch(card.dataset.tt, card.dataset.ty, card.dataset.tk);
+  if (m) applyTm(card, m);
+}
+const tmObserver = 'IntersectionObserver' in window
+  ? new IntersectionObserver(entries => entries.forEach(e => { if (e.isIntersecting) { tmObserver.unobserve(e.target); enrichCard(e.target); } }), { rootMargin: '400px' })
+  : null;
+function enrichAll() {
+  if (!tmKey() || tmBad) return;
+  document.querySelectorAll('.card[data-tt]:not([data-tmq])').forEach(c => { c.dataset.tmq = '1'; if (tmObserver) tmObserver.observe(c); else enrichCard(c); });
+}
+let enrichT = 0;
+new MutationObserver(() => { clearTimeout(enrichT); enrichT = setTimeout(enrichAll, 120); }).observe(main, { childList: true, subtree: true });
+// A line on detail pages: TMDB score with a link to its page.
+async function tmDetail(title, year, kind, stage) {
+  const m = await tmdbMatch(title, year, kind);
+  const about = $('.side .about');
+  if (!m || !about) return null;
+  if (tmUsable(m)) {
+    const line = document.createElement('p'); line.className = 'tmline';
+    const a = document.createElement('a'); a.href = tmUrl(m); a.target = '_blank'; a.rel = 'noopener';
+    a.textContent = `${tmText(m)} from ${num(m.n)} votes`;
+    line.append(a); about.after(line);
+  }
+  const img = stage?.querySelector(':scope > img');
+  if (img && m.bd && !stage.classList.contains('on')) { img.removeAttribute('data-fallback'); img.src = TMDB_IMG + 'w1280' + m.bd; }
+  return m;
+}
+
 /* ---------- cards and rows ---------- */
 function showCard(sh, cls = 'card') {
   const ep = sh.seasons[0]?.eps[0];
-  return `<a class="${cls}" href="#/show/${esc(sh.id)}">${screen(ep ? ytImg(ep.v) : '', { alt: sh.title })}
-    <div><h3>${esc(sh.title)}</h3><p>${esc(sh.years)}, ${epCount(sh)} episodes</p></div></a>`;
+  return `<a class="${cls}" href="#/show/${esc(sh.id)}" data-tt="${esc(sh.title)}" data-ty="${showYear(sh) || ''}" data-tk="tv" data-keepimg="1">${screen(ep ? ytImg(ep.v) : '', { alt: sh.title })}
+    <div><h3>${esc(sh.title)}</h3><p>${esc(sh.years)}, ${epCount(sh)} episodes <span class="tm" hidden></span></p></div></a>`;
 }
 function iaCard(d, cls = 'card small') {
   const title = String(first(d.title)), y = yearOf(d);
-  const meta = [y, minsText(runtimeMin(d.runtime)), stars(d.avg_rating, d.num_reviews)].filter(Boolean).join(', ');
+  const meta = [y, minsText(runtimeMin(d.runtime))].filter(Boolean).join(', ');
+  const ar = stars(d.avg_rating, d.num_reviews);
+  const kind = [].concat(d.collection || []).includes('classic_tv') ? 'tv' : 'movie';
   const lic = String(first(d.licenseurl)).toLowerCase();
   const cc = lic.includes('creativecommons') && !lic.includes('publicdomain') ? '<span class="tag">CC</span>' : '';
-  return `<a class="${cls}" href="#/ia/${encodeURIComponent(d.identifier)}">${screen(iaImg(d.identifier), { four: true, alt: title })}
-    <div><h3>${esc(title)}</h3>${meta || cc ? `<p>${esc(meta)} ${cc}</p>` : ''}</div></a>`;
+  return `<a class="${cls}" href="#/ia/${encodeURIComponent(d.identifier)}" data-tt="${esc(title)}" data-ty="${esc(y)}" data-tk="${kind}">${screen(iaImg(d.identifier), { four: true, alt: title })}
+    <div><h3>${esc(title)}</h3><p>${esc(meta)}${meta && ar ? ', ' : ''}${ar ? `<span class="ar">${esc(ar)}</span>` : ''} <span class="tm" hidden></span> ${cc}</p></div></a>`;
 }
 function savedCard(x, cls = 'card') {
   const four = x.kind === 'ia';
@@ -413,6 +560,7 @@ function renderShow(id, params) {
     mountYT($('#stage'), e.v, meta, () => { if (state.ei + 1 < s.eps.length) { state.ei++; play(); } else drawEps(); });
   };
   drawEps(); setNow(ep);
+  tmDetail(sh.title, showYear(sh), 'tv');
   $('#stage .bigplay').addEventListener('click', play);
   main.querySelector('.tabs')?.addEventListener('click', e => {
     const b = e.target.closest('[data-season]'); if (!b) return;
@@ -554,6 +702,9 @@ async function renderIA(id, params) {
     current = { video: v, timer: 0 };
   };
   drawEps(); setNow(epInfo(ei));
+  tmDetail(title, y, [].concat(m.collection || []).includes('classic_tv') ? 'tv' : 'movie', stage).then(tm => {
+    if (tm?.o && !desc && $('.side .acts')) { const d = document.createElement('p'); d.className = 'desc'; d.textContent = tm.o; $('.side .acts').before(d); }
+  });
   stage.querySelector('.bigplay')?.addEventListener('click', play);
   $('#eps')?.addEventListener('click', ev => {
     const b = ev.target.closest('[data-ep]'); if (!b) return;
@@ -568,14 +719,14 @@ function readFilters(params) {
   return {
     src: pick('src', Object.keys(SOURCES)), type: pick('type', Object.keys(TYPES)),
     genre: pick('genre', ['all', ...Object.keys(GENRES)]), decade: pick('decade', ['all', ...DECADES.map(d => d[0])]),
-    len: pick('len', ['all', ...Object.keys(LENGTHS)]), rating: +pick('rating', ['0', '3', '4']) || 0, sort: pick('sort', Object.keys(SORTS)),
+    len: pick('len', ['all', ...Object.keys(LENGTHS)]), rating: pick('rating', Object.keys(RATINGS)), sort: pick('sort', Object.keys(SORTS)),
   };
 }
 function select(name, label, options, value) {
   return `<label class="field"><span>${esc(label)}</span><select name="${name}">${Object.entries(options).map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(value) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
 }
 function showMatches(sh, f) {
-  if (!(f.src === 'all' || f.src === 'ch4') || !(f.type === 'all' || f.type === 'tv') || +f.rating) return false;
+  if (!(f.src === 'all' || f.src === 'ch4') || !(f.type === 'all' || f.type === 'tv') || isArchiveRating(f.rating)) return false;
   if (f.genre !== 'all' && GENRES[f.genre]?.[2] !== sh.row) return false;
   const d = DECADES.find(x => x[0] === f.decade);
   if (d) { const y = showYear(sh); if (y < d[2] || y > d[3]) return false; }
@@ -603,7 +754,7 @@ function renderBrowse(params) {
     <p class="morewrap"><button type="button" class="btn quiet" id="loadmore" hidden>Show more</button></p></div>`;
   $('#filters').addEventListener('change', () => {
     const nf = { ...DEFAULTS };
-    for (const [k, v] of new FormData($('#filters')).entries()) nf[k] = k === 'rating' ? +v : v;
+    for (const [k, v] of new FormData($('#filters')).entries()) nf[k] = v;
     history.replaceState(null, '', filterURL(nf));
     loadBrowse(nf);
   });
@@ -613,18 +764,34 @@ function renderBrowse(params) {
 async function loadBrowse(f) {
   const token = ++browseToken;
   const box = $('#results'), count = $('#count'), more = $('#loadmore');
-  const shows = SHOWS.filter(s => showMatches(s, f));
-  box.innerHTML = shows.map(s => showCard(s)).join('');
-  more.hidden = true; count.classList.remove('err');
+  const minTm = tmdbMin(f.rating);
+  more.hidden = true; count.classList.remove('err'); box.innerHTML = '';
+  if (minTm && (!tmKey() || tmBad)) {
+    count.textContent = '';
+    box.innerHTML = `<p class="empty">${tmBad ? 'Your TMDB key isn’t working.' : 'TMDB ratings need your free TMDB key.'} <a href="#/settings">Add it in Settings</a>, or pick an Archive rating instead.</p>`;
+    return;
+  }
   const notes = [];
-  if (+f.rating && (f.src === 'all' || f.src === 'ch4')) notes.push('Channel 4 shows have no ratings, so they’re hidden while you filter by rating.');
+  if (isArchiveRating(f.rating) && (f.src === 'all' || f.src === 'ch4')) notes.push('Channel 4 shows have no Archive ratings, so they’re hidden while you filter by Archive rating.');
   if (f.len !== 'all' && f.src !== 'ch4') notes.push('Archive items with no running time listed are hidden while you filter by length.');
+  if (minTm) notes.push('Only items Rerun could match on TMDB are shown.');
+  let shows = SHOWS.filter(s => showMatches(s, f));
+  if (minTm && shows.length) {
+    count.textContent = 'Checking ratings…';
+    const ms = await Promise.all(shows.map(sh => tmdbMatch(sh.title, showYear(sh), 'tv')));
+    if (token !== browseToken) return;
+    const kept = shows.map((sh, i) => [sh, ms[i]]).filter(([, m]) => tmUsable(m) && m.r >= minTm);
+    shows = kept.map(([sh]) => sh);
+    box.innerHTML = shows.map(s => showCard(s)).join('');
+    box.querySelectorAll('.card').forEach((c, i) => { c.dataset.tmq = '1'; applyTm(c, kept[i][1]); });
+  } else box.innerHTML = shows.map(s => showCard(s)).join('');
   if (f.src === 'ch4') {
     count.textContent = `${shows.length} Channel 4 ${shows.length === 1 ? 'show' : 'shows'}. ${notes.join(' ')}`;
     if (!shows.length) box.innerHTML = '<p class="empty">No Channel 4 shows match. Try fewer filters.</p>';
     return;
   }
-  count.textContent = 'Searching…';
+  count.textContent = minTm ? 'Checking ratings…' : 'Searching…';
+  const clientFilter = f.len !== 'all' || minTm;
   let page = 0, shown = 0, total = 0;
   const step = async () => {
     let added = 0, tries = 0;
@@ -637,14 +804,23 @@ async function loadBrowse(f) {
       }
       if (token !== browseToken) return;
       total = res.total;
-      const docs = res.docs.filter(d => lengthOk(runtimeMin(d.runtime), f.len));
-      box.insertAdjacentHTML('beforeend', docs.map(d => iaCard(d, 'card')).join(''));
+      let docs = res.docs.filter(d => lengthOk(runtimeMin(d.runtime), f.len));
+      if (minTm) {
+        const kindOf = d => ([].concat(d.collection || []).includes('classic_tv') ? 'tv' : 'movie');
+        const ms = await Promise.all(docs.map(d => tmdbMatch(String(first(d.title)), yearOf(d), kindOf(d))));
+        if (token !== browseToken) return;
+        const kept = docs.map((d, i) => [d, ms[i]]).filter(([, m]) => tmUsable(m) && m.r >= minTm);
+        docs = kept.map(([d]) => d);
+        box.insertAdjacentHTML('beforeend', docs.map(d => iaCard(d, 'card')).join(''));
+        [...box.querySelectorAll('.card')].slice(-kept.length || box.children.length).forEach((c, i) => { if (kept[i]) { c.dataset.tmq = '1'; applyTm(c, kept[i][1]); } });
+      } else box.insertAdjacentHTML('beforeend', docs.map(d => iaCard(d, 'card')).join(''));
       added += docs.length; shown += docs.length;
-      if (f.len === 'all' || added >= 24 || page * 60 >= total) break;
+      if (!clientFilter || added >= 24 || page * 60 >= total) break;
+      if (minTm) count.textContent = `Checking ratings… ${num(shown)} found so far`;
     }
     const parts = [];
     if (shows.length) parts.push(`${shows.length} Channel 4 ${shows.length === 1 ? 'show' : 'shows'}`);
-    parts.push(f.len === 'all' ? `${num(total)} from the Internet Archive` : `${num(shown)} from the Internet Archive so far`);
+    parts.push(clientFilter ? `${num(shown)} from the Internet Archive so far` : `${num(total)} from the Internet Archive`);
     count.textContent = parts.join(' and ') + '. ' + notes.join(' ');
     if (!shows.length && !shown && page * 60 >= total) box.innerHTML = '<p class="empty">Nothing matches all of those filters. Try removing one.</p>';
     more.hidden = page * 60 >= total;
@@ -698,6 +874,48 @@ function renderList() {
     }
   });
 }
+function renderSettings() {
+  setTitle('Settings');
+  const has = !!tmKey();
+  main.innerHTML = `<div class="wrap"><div class="pagehead"><h1>Settings</h1><p>Saved in this browser only. Set them up on each device you use.</p></div>
+    <section class="box" aria-labelledby="tmh">
+      <h2 id="tmh">Ratings and pictures from TMDB</h2>
+      <p>With a free TMDB key, Rerun shows TMDB ratings, film stills and summaries, and lets you filter Browse by TMDB rating.</p>
+      <ol class="steps">
+        <li>Sign up for a free account at <a href="https://www.themoviedb.org/signup" target="_blank" rel="noopener">themoviedb.org</a>.</li>
+        <li>Go to <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">Settings → API</a> and request a Developer key for personal, non-commercial use.</li>
+        <li>Copy the long code labelled <strong>API Read Access Token</strong> and paste it below.</li>
+      </ol>
+      <form id="tmform" autocomplete="off">
+        <label for="tmkey">Your TMDB key</label>
+        <div class="row2"><input id="tmkey" type="password" spellcheck="false" autocapitalize="off" placeholder="${has ? 'A key is saved. Paste a new one to replace it' : 'Paste your API Read Access Token'}">
+        <button class="btn play" type="submit">Save and test</button>${has ? '<button class="btn quiet" type="button" id="tmremove">Remove key</button>' : ''}</div>
+        <p class="note" id="tmmsg">${has ? (tmBad ? 'Your saved key isn’t working. Paste a new one.' : 'A key is saved in this browser.') : 'No key saved yet.'}</p>
+      </form>
+    </section>
+    <section class="box credits" aria-labelledby="crh">
+      <h2 id="crh">Credits</h2>
+      <p><img src="tmdb-logo.svg" alt="TMDB" class="tmdblogo"></p>
+      <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+      <p>Films and old TV come from the Internet Archive. Channel 4 programmes play from their official YouTube channels.</p>
+    </section></div>`;
+  $('#tmform').addEventListener('submit', async e => {
+    e.preventDefault();
+    const key = $('#tmkey').value.trim(), msg = $('#tmmsg');
+    if (!key) { msg.textContent = 'Paste your key first.'; msg.className = 'err'; return; }
+    msg.textContent = 'Testing the key…'; msg.className = 'note';
+    try {
+      await tmGet('/configuration', {}, key);
+      store.set('tmdbKey', key); tmBad = false; tmCache = {}; store.set('tmdb', {});
+      $('#tmkey').value = '';
+      msg.textContent = 'That works. TMDB ratings will now appear across Rerun.'; msg.className = 'ok';
+    } catch (err) {
+      msg.textContent = err.message === 'badkey' ? 'TMDB didn’t accept that key. Check you copied the whole API Read Access Token.' : 'Couldn’t reach TMDB. Check your connection and try again.';
+      msg.className = 'err';
+    }
+  });
+  $('#tmremove')?.addEventListener('click', () => { store.set('tmdbKey', ''); tmBad = false; renderSettings(); $('#tmmsg').textContent = 'Key removed from this browser.'; });
+}
 function renderMissing() {
   setTitle('Not found');
   main.innerHTML = '<div class="wrap"><a class="back" href="#/">‹ All programmes</a><p class="empty">That programme isn’t here. It may have moved, so try searching for it.</p></div>';
@@ -724,6 +942,7 @@ function route() {
   else if (page === 'browse') renderBrowse(params);
   else if (page === 'search') renderSearch(parts.slice(1).join('/'));
   else if (page === 'list') renderList();
+  else if (page === 'settings') renderSettings();
   else renderHome();
   if (!firstRoute) { window.scrollTo(0, 0); main.focus({ preventScroll: true }); }
   firstRoute = false;
